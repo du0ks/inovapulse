@@ -2,16 +2,25 @@ name: Haftalık bülten
 
 on:
   schedule:
-    # Drewry WCI perşembe öğlen, Ticaret Bakanlığı ve Bigpara verileri daha önce yayımlanır;
-    # bu yüzden taslak perşembeyi cumaya bağlayan gece hazırlanır (saatler UTC, TSİ = UTC+3):
-    #   cuma 00:17 TSİ  ana çalıştırma
-    #   cuma 04:47 TSİ  ve 07:23 TSİ  yalnızca eksik/başarısız bölümleri yeniden dener
-    # (Gemini geçici kesinti/kota sorunlarına karşı). Hepsi aynı Gemini kota gününe düşer
-    # (kota TSİ ~10:00'da sıfırlanır) ve 10:00'dan önce biter. Dakikalar, GitHub'ın yoğun olduğu
-    # tam saatlerden kaçınmak için küsuratlıdır.
-    - cron: "17 21 * * 4"
-    - cron: "47 1 * * 5"
-    - cron: "23 4 * * 5"
+    # GitHub zamanlanmış çalıştırmaları saatinde başlatmayı garanti etmez: Kasım-Aralık 2026'da
+    # 4-13 saat gecikti, bazıları hiç başlamadı. Bu yüzden perşembe öğleden sonradan cuma sabahına
+    # kadar çok sayıda deneme vardır; biri geç kalsa/düşse de diğeri bülteni yetiştirir.
+    # Drewry WCI perşembe öğlen, Ticaret Bakanlığı ve Bigpara verileri daha önce yayımlanır.
+    # Perşembe çalıştırması ertesi günün (cuma) bültenini üretir; bülten tamamsa sonraki denemeler
+    # ~1 dakikada hiçbir şey yapmadan biter. Hepsi aynı Gemini kota gününe düşer (TSİ ~10:00'da
+    # sıfırlanır). Saatler UTC (TSİ = UTC+3); dakikalar yoğun tam saatlerden kaçınmak için küsuratlı.
+    # Son denetim cuma 08:00 TSİ'den sonra bülten yayında değilse çalıştırmayı başarısız sayar;
+    # GitHub da depo sahibine e-posta atar.
+    - cron: "17 14 * * 4"   # perşembe 17:17 TSİ
+    - cron: "47 16 * * 4"   # perşembe 19:47
+    - cron: "13 19 * * 4"   # perşembe 22:13
+    - cron: "17 21 * * 4"   # cuma 00:17
+    - cron: "43 23 * * 4"   # cuma 02:43
+    - cron: "47 1 * * 5"    # cuma 04:47
+    - cron: "13 3 * * 5"    # cuma 06:13
+    - cron: "23 4 * * 5"    # cuma 07:23
+    - cron: "37 5 * * 5"    # cuma 08:37 (denetim)
+    - cron: "41 6 * * 5"    # cuma 09:41 (denetim)
   workflow_dispatch:
     inputs:
       date:
@@ -46,7 +55,9 @@ jobs:
   build:
     if: github.event_name != 'push' && !inputs.deploy_only
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 50
+    outputs:
+      deploy: ${{ steps.need.outputs.deploy }}
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -80,6 +91,7 @@ jobs:
         run: npm install -g @anthropic-ai/claude-code
 
       - name: Bülteni oluştur
+        id: build
         run: >
           python -m pipeline.build
           ${{ inputs.date && format('--date {0}', inputs.date) || '' }}
@@ -99,7 +111,7 @@ jobs:
           git config user.name "du0ks"
           git config user.email "73953584+du0ks@users.noreply.github.com"
           git add docs/data
-          git diff --cached --quiet || git commit -m "Bülten: $(TZ=Europe/Istanbul date +%F)"
+          git diff --cached --quiet || git commit -m "Bülten: ${{ steps.build.outputs.date || 'güncelleme' }}"
           # Bu arada başka bir commit geldiyse (panel güncellemesi, başka çalıştırma) üstüne alınır
           for i in 1 2 3 4 5; do
             git push && exit 0
@@ -108,9 +120,21 @@ jobs:
           done
           exit 1
 
+      # Canlı site depodaki son bülteni zaten gösteriyorsa yeniden yayınlanmaz (her denemede
+      # gereksiz Pages yayını, geçici Pages hatasıyla boş yere "başarısız" e-postası demektir)
+      - name: Yayın gerekli mi
+        id: need
+        if: ${{ !inputs.dry_run }}
+        run: |
+          git pull -q --rebase origin main || true
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then echo "deploy=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          echo "deploy=$(python -m pipeline.check --needs-deploy | tail -1)" >> "$GITHUB_OUTPUT"
+
   deploy:
     needs: build
-    if: always() && !inputs.dry_run && (needs.build.result == 'success' || needs.build.result == 'skipped')
+    if: >-
+      always() && !inputs.dry_run &&
+      (needs.build.result == 'skipped' || (needs.build.result == 'success' && needs.build.outputs.deploy != 'false'))
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -120,26 +144,57 @@ jobs:
         with:
           ref: main
       - uses: actions/configure-pages@v5
+      # Ad her denemede farklı: "deploy'u yeniden çalıştır" denince iki aynı adlı artifact oluşup
+      # yayın "Multiple artifacts named github-pages" hatasıyla düşmesin (27.11.2026)
       - uses: actions/upload-pages-artifact@v3
         with:
           path: docs
+          name: github-pages-${{ github.run_attempt }}
       # GitHub Pages zaman zaman geçici hata veriyor ("Fetching artifact metadata failed"); bekleyip iki kez daha dene
+      - run: sleep 15
       - id: deployment
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
         continue-on-error: true
       - if: steps.deployment.outcome == 'failure'
         run: sleep 90
       - id: deployment2
         if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
         continue-on-error: true
       - if: steps.deployment.outcome == 'failure' && steps.deployment2.outcome == 'failure'
         run: sleep 180
       - if: steps.deployment.outcome == 'failure' && steps.deployment2.outcome == 'failure'
         uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-${{ github.run_attempt }}
+
+  # Bu haftanın bülteni gerçekten yayında ve eksiksiz mi? Cuma 08:00 TSİ'den sonra değilse iş
+  # başarısız olur ve GitHub depo sahibine e-posta gönderir (Settings > Notifications > Actions).
+  verify:
+    needs: [build, deploy]
+    if: always() && !inputs.dry_run && github.event_name != 'push' && !inputs.deploy_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PAGES_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Bülten denetimi
+        run: python -m pipeline.check ${{ inputs.date && format('--date {0}', inputs.date) || '' }}
 
   notify:
-    needs: [build, deploy]
+    needs: [build, deploy, verify]
     if: always() && !inputs.dry_run && needs.build.result != 'skipped' && vars.NOTIFY_EMAIL != ''
     runs-on: ubuntu-latest
     steps:
@@ -152,9 +207,9 @@ jobs:
           password: ${{ secrets.SMTP_PASSWORD }}
           from: Bülten Botu <${{ secrets.SMTP_USERNAME }}>
           to: ${{ vars.NOTIFY_EMAIL }}
-          subject: "Haftalık Dış Ticaret Bülteni taslağı ${{ needs.build.result == 'success' && 'hazır' || 'OLUŞTURULAMADI' }}"
+          subject: "Haftalık Dış Ticaret Bülteni taslağı ${{ (needs.build.result == 'success' && needs.verify.result == 'success') && 'hazır' || 'SORUNLU' }}"
           body: |
-            Bu haftanın bülten taslağı ${{ needs.build.result == 'success' && 'hazır' || 'oluşturulurken hata oluştu' }}.
+            Bu haftanın bülten taslağı ${{ (needs.build.result == 'success' && needs.verify.result == 'success') && 'hazır' || 'oluşturulurken/yayınlanırken sorun oluştu' }}.
 
-            Panel: ${{ needs.deploy.outputs.page_url || format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
+            Panel: ${{ format('https://{0}.github.io/{1}/', github.repository_owner, github.event.repository.name) }}
             Çalışma kaydı: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

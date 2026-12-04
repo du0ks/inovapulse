@@ -5,6 +5,7 @@ Kullanım:  python -m pipeline.build [--date 2026-10-23] [--no-llm]
 
 import argparse
 import json
+import os
 import re
 import traceback
 from collections import Counter
@@ -341,17 +342,32 @@ def build_wci(raw):
         "paragraphs": [trim_sentences(p, WCI_PARAGRAPH_MAX) for p in out.get("paragraphs", [])],
         "routes": out.get("routes", []),
         "outlook": out.get("outlook"),
-        "composite_usd_40ft": raw["composite_usd_40ft"] or out.get("composite_usd_40ft"),
-        "change_pct": raw["change_pct"] if raw["change_pct"] is not None else out.get("change_pct"),
+        "composite_usd_40ft": raw["composite_usd_40ft"] or to_num(out.get("composite_usd_40ft")),
+        "change_pct": raw["change_pct"] if raw["change_pct"] is not None else to_num(out.get("change_pct")),
     }
 
 
 WCI_MAX_JUMP = 1.4
 
 
+def to_num(v):
+    """LLM'den gelen '4,308' / '4.308' / 4308 / '8' biçimlerini sayıya çevirir; olmazsa None."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    s = re.sub(r"[^\d.,-]", "", str(v))
+    if re.fullmatch(r"-?\d{1,3}([.,]\d{3})+", s):
+        s = re.sub(r"[.,]", "", s)
+    try:
+        return float(s.replace(",", "."))
+    except ValueError:
+        return None
+
+
 def wci_sane(raw, hist):
     """Yanlış okunmuş rakam (ör. tek hat fiyatı) bültene ve geçmişe girmesin: son değerden ±%40 sapma."""
-    v = (raw or {}).get("composite_usd_40ft")
+    v = to_num((raw or {}).get("composite_usd_40ft"))
     before = [x for x in hist if x["date"] < (raw.get("assessment_date") or "9999")]
     if not v or not before:
         return True
@@ -361,7 +377,7 @@ def wci_sane(raw, hist):
 
 def wci_template(raw):
     """LLM yokken rakamlardan kurulan özet. Rakam da yoksa None."""
-    v, chg, day = raw.get("composite_usd_40ft"), raw.get("change_pct"), raw.get("assessment_date")
+    v, chg, day = to_num(raw.get("composite_usd_40ft")), to_num(raw.get("change_pct")), raw.get("assessment_date")
     if not v or not day:
         return None
     when = tr_date(date.fromisoformat(day))
@@ -458,8 +474,8 @@ def build_charts(cands, today):
         f"{c['text'][:1200]}" for i, c in enumerate(cands))
 
     def check(o):
-        if len(o.get("items") or []) < 2:
-            raise ValueError("iki grafik seçilmedi")
+        if len({x.get("id") for x in o.get("items") or [] if pick(cands, x.get("id"))}) < 2:
+            raise ValueError("iki geçerli grafik seçilmedi")
         if any(len(x.get("summary") or "") < 150 for x in o["items"]):
             raise ValueError("grafik metni boş veya çok kısa")
         llm.require_turkish([x.get("summary") for x in o["items"]] + [x.get("title") for x in o["items"]])
@@ -487,7 +503,10 @@ def dates_in(text):
     """Metindeki '27 Ekim 2026' ve '27.10.2026' biçimli tarihler."""
     out = []
     for d, m, y in re.findall(r"(\d{1,2})\s+(" + "|".join(MONTHS) + r")\s+(20\d\d)", text or ""):
-        out.append(date(int(y), MONTHS.index(m) + 1, int(d)))
+        try:
+            out.append(date(int(y), MONTHS.index(m) + 1, int(d)))
+        except ValueError:  # "31 Kasım" gibi olmayan gün
+            pass
     for d, m, y in re.findall(r"\b(\d{1,2})[./](\d{1,2})[./](20\d\d)\b", text or ""):
         try:
             out.append(date(int(y), int(m), int(d)))
@@ -556,16 +575,26 @@ def build_event(candidates, today):
 
     t = today.isoformat()
 
+    def iso(v):
+        try:
+            return date.fromisoformat(v).isoformat() if isinstance(v, str) and len(v) == 10 else None
+        except ValueError:
+            return None
+
     def eligible(limit):
         ok, seen = [], set()
         for x in out["events"]:
+            if not isinstance(x, dict):
+                continue
             c = pick(candidates, x.get("id"))
             if not c or not x.get("is_event"):
                 continue
-            start, end = x.get("start_date") or None, x.get("end_date") or None
+            start, end = iso(x.get("start_date")), iso(x.get("end_date"))
+            x["relevance"] = to_num(x.get("relevance")) or 0
             last = end or start
-            why = (None if last and last >= t else "tarih yok/geçmiş") or \
-                  (None if not start or start >= t else "başlamış/devam eden program") or \
+            # Bülten günü başlayan/biten etkinlik okuyucuya ulaştığında geçmiş olabilir
+            why = (None if last and last > t else "tarih yok/geçmiş") or \
+                  (None if not start or start > t else "başlamış/bugün başlıyor") or \
                   (None if not (start and end) or (date.fromisoformat(end) - date.fromisoformat(start)).days <= 5
                    else "çok günlü seri/program") or \
                   (None if (start or last) <= limit else "çok ileri tarih") or \
@@ -743,13 +772,15 @@ LATE_HOUR = 11
 
 
 def is_late(now, today):
-    """Bülten cuma 11:30'da güncel kabul edilir; bundan sonra zamanlanmış çalıştırma içeriğe dokunmaz."""
+    """Bülten cuma 11:00'de güncel kabul edilir; bundan sonra zamanlanmış çalıştırma içeriğe dokunmaz."""
     return now >= datetime.combine(today, datetime.min.time(), TR_TZ) + timedelta(hours=LATE_HOUR)
 
 
 def scheduled_date(now):
-    """Zamanlanmış çalıştırma cumaya sarkarsa bile o haftanın cumasına aittir."""
+    """Bülten tarihi: perşembe (erken çalıştırma) ertesi günün, cuma-çarşamba o haftanın cumasıdır."""
     d = now.date()
+    if d.weekday() == 3:
+        return d + timedelta(days=1)
     return d - timedelta(days=(d.weekday() - 4) % 7)
 
 
@@ -799,7 +830,8 @@ def run(today: date, use_llm=True, fill_missing=False, late=False):
     warnings = []
     path = config.DATA_DIR / "bulletins" / f"{today.isoformat()}.json"
     old = json.loads(path.read_text()) if fill_missing and path.exists() else None
-    if late and old:  # müşteriye gitmiş olabilir: yalnızca tamamen boş bölümler doldurulur
+    late = bool(late and old)  # taslak hiç yoksa geç de olsa tam üretilir (temizlik adımları atlanmaz)
+    if late:  # müşteriye gitmiş olabilir: yalnızca tamamen boş bölümler doldurulur
         done = {k for k in list(SECTIONS) + ["wci"] if has_content(k, old.get(k))}
     else:
         done = complete_sections(old, today) if old and old.get("llm") else set()
@@ -861,6 +893,11 @@ def run(today: date, use_llm=True, fill_missing=False, late=False):
             return pool[:350], (today - timedelta(days=config.LOOKBACK_DAYS * 2)).isoformat()
         return go
 
+    used_news = {it.get("url") for k in ("tr_news", "intl_news")
+                 for it in ((prev.get(k) or {}).get("items") or [])}
+    tr_c = [c for c in tr_c if c.get("url") not in used_news]
+    intl_c = [c for c in intl_c if c.get("url") not in used_news]
+
     log("Etkinlik adayları toplanıyor...")
     next_m = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
     months = [f"{MONTHS[today.month - 1]} {today.year}", f"{MONTHS[next_m.month - 1]} {next_m.year}"]
@@ -879,6 +916,11 @@ def run(today: date, use_llm=True, fill_missing=False, late=False):
                            "imports_billion_usd": (mo.get("imports") or {}).get("billion_usd")}):
             log("  ! Bakanlık rakamı makul aralıkta değil; yok sayılıyor")
             trade_off = None
+    expected = today.replace(day=1) - timedelta(days=1)
+    got = trade_off and (trade_off.get("year"), trade_off.get("month_num") or MONTHS.index(trade_off.get("month")) + 1)
+    if got and got < (expected.year, expected.month):
+        notices["trade_data_stale"] = (f"Ticaret Bakanlığı {MONTHS[expected.month - 1]} {expected.year} verisini henüz "
+                                       f"yayımlamadı; son açıklanan {trade_off['month']} {trade_off['year']} verisi kullanıldı.")
     trade_c = []
     if not trade_off:
         prev_month = MONTHS[(today.replace(day=1) - timedelta(days=1)).month - 1]
@@ -887,10 +929,10 @@ def run(today: date, use_llm=True, fill_missing=False, late=False):
             + gather("Google News (dış ticaret)", lambda: fetch_gnews([q.format(ay=prev_month) for q in config.GNEWS_TRADE_DATA], "tr",
                                                                       since_dt - timedelta(days=30), "tr", "30d"))
         )
-    annual = config.ANNUAL_EXPORTS_OVERRIDE.get(today.year - 1)
-    annual_year = today.year - 1
-    if annual is None and trade_off and trade_off.get("annual"):
-        annual, annual_year = trade_off["annual"]["exports_billion_usd"], trade_off["annual"]["year"]
+    yearly = [(y, 1, v) for y, v in config.ANNUAL_EXPORTS_OVERRIDE.items() if y <= today.year - 1]
+    if trade_off and trade_off.get("annual"):
+        yearly.append((trade_off["annual"]["year"], 0, trade_off["annual"]["exports_billion_usd"]))
+    annual_year, _, annual = max(yearly) if yearly else (None, 0, None)
     if annual is not None:
         bulletin["annual_exports_card"] = {"label": f"{annual_year} Türkiye İhracatı",
                                            "value": f"{annual:.3f} Milyar $"}
@@ -952,6 +994,10 @@ def run(today: date, use_llm=True, fill_missing=False, late=False):
                 if res is not None or k != "wci":
                     bulletin[k] = res
                 log(f"  ✓ {jobs[k][0]}" if res is not None else f"  ✗ {jobs[k][0]}")
+        w = bulletin.get("wci") or {}
+        if "wci" in jobs and w.get("composite_usd_40ft") and not wci_sane(w, load_wci_history()):
+            notices["wci_suspect"] = f"Modelin okuduğu WCI rakamı ({w['composite_usd_40ft']}) son değerden çok uzak olduğu için kullanılmadı."
+            w["composite_usd_40ft"] = None
         secs = {k: bulletin[k] for k in ("tr_news", "intl_news") if k in jobs and bulletin.get(k)}
         if secs:
             log("Seçilen haberlerin tam metinleri ile özetler doğrulanıyor...")
@@ -966,8 +1012,18 @@ def run(today: date, use_llm=True, fill_missing=False, late=False):
     else:
         warnings.append("LLM anahtarı tanımlı değil: yalnızca ham adaylar üretildi.")
 
+    if late:
+        for k in done:
+            bulletin[k] = old[k]
+        if old.get("annual_exports_card"):
+            bulletin["annual_exports_card"] = old["annual_exports_card"]
+        if "trade_data" in done:  # notu da korunan veriye ait olsun
+            notices.pop("trade_data_stale", None)
+            if (old.get("notices") or {}).get("trade_data_stale"):
+                notices["trade_data_stale"] = old["notices"]["trade_data_stale"]
     if llm.used_models:
-        bulletin["llm"] = ", ".join(sorted(llm.used_models | set(filter(None, [(old or {}).get("llm")]))))
+        before = [x.strip() for x in ((old or {}).get("llm") or "").split(",") if x.strip()]
+        bulletin["llm"] = ", ".join(sorted(llm.used_models | set(before)))
     keep_previous_sections(bulletin, warnings)
     for key, cands in (("tr_news", tr_c), ("intl_news", intl_c)):
         if not (bulletin.get(key) or {}).get("items"):
@@ -978,6 +1034,9 @@ def run(today: date, use_llm=True, fill_missing=False, late=False):
     if not late and bulletin.get("tr_news") and bulletin.get("intl_news"):
         drop_shared_news(bulletin["tr_news"], bulletin["intl_news"])
     carry_forward(bulletin, prev, today, notices)
+    day = (bulletin.get("wci") or {}).get("assessment_date") or ""
+    if day and day < (today - timedelta(days=4)).isoformat() and "wci" not in notices:
+        notices["wci"] = f"Drewry bu hafta henüz yeni endeks yayımlamadı; {day} tarihli değerlendirme kullanılıyor."
     for key in ("tr_news", "intl_news"):
         note = (bulletin.get(key) or {}).pop("note", None)
         if note:
@@ -1034,10 +1093,11 @@ def save(b):
     (config.DATA_DIR / "bulletins").mkdir(exist_ok=True)
     path = config.DATA_DIR / "bulletins" / f"{b['date']}.json"
     path.write_text(json.dumps(b, ensure_ascii=False, indent=1))
-    (config.DATA_DIR / "latest.json").write_text(json.dumps(b, ensure_ascii=False, indent=1))
 
     idx_path = config.DATA_DIR / "index.json"
     idx = json.loads(idx_path.read_text()) if idx_path.exists() else []
+    if all(x["date"] <= b["date"] for x in idx):  # eski bir haftayı yeniden üretmek "son bülten"i geri çekmez
+        (config.DATA_DIR / "latest.json").write_text(json.dumps(b, ensure_ascii=False, indent=1))
     idx = [x for x in idx if x["date"] != b["date"]]
     idx.append({"date": b["date"], "issue": b["issue"], "generated_at": b["generated_at"]})
     idx.sort(key=lambda x: x["date"], reverse=True)
@@ -1064,13 +1124,18 @@ def main():
     ap.add_argument("--scheduled", action="store_true",
                     help="Zamanlanmış çalıştırma: tarih o haftanın cuması, geç kalırsa mevcut içerik değişmez")
     a = ap.parse_args()
-    today = date.fromisoformat(a.date) if a.date else datetime.now(TR_TZ).date()
     now = datetime.now(TR_TZ)
-    if a.scheduled and not a.date:
-        today = scheduled_date(now)
+    # Tarih verilmezse (zamanlanmış ya da panelden "yeniden çalıştır") her zaman haftanın cuması:
+    # cumartesi tıklanınca aynı sayılı ikinci bir bülten oluşmaz
+    today = date.fromisoformat(a.date) if a.date else scheduled_date(now)
+    llm.set_deadline(config.LLM_DEADLINE_MIN * 60)
     b = run(today, use_llm=not a.no_llm, fill_missing=a.fill_missing, late=a.scheduled and is_late(now, today))
     if b and b["warnings"]:
         log("Uyarılar:\n  - " + "\n  - ".join(b["warnings"]))
+    out = os.getenv("GITHUB_OUTPUT")
+    if out:
+        with open(out, "a") as f:
+            f.write(f"date={today.isoformat()}\n")
 
 
 if __name__ == "__main__":

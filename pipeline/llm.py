@@ -78,7 +78,7 @@ def _claude_cli(system, user, max_tokens):
            "--model", config.CLAUDE_CLI_MODEL, "--system-prompt",
            system + "\n\nYanıtın SADECE geçerli JSON olsun; açıklama veya kod bloğu ekleme."]
     with tempfile.TemporaryDirectory() as tmp:  # proje CLAUDE.md vb. okunmasın
-        r = subprocess.run(cmd, input=user, capture_output=True, text=True, timeout=900, cwd=tmp)
+        r = subprocess.run(cmd, input=user, capture_output=True, text=True, timeout=remaining(900), cwd=tmp)
     if r.returncode != 0:
         raise RuntimeError(f"claude CLI hata: {r.stderr[-500:] or r.stdout[-500:]}")
     return r.stdout
@@ -98,7 +98,7 @@ def _openrouter_call(model, system, user, max_tokens):
     for attempt in range(3):
         try:
             r = requests.post("https://openrouter.ai/api/v1/chat/completions", json=body,
-                              headers=headers, timeout=600)
+                              headers=headers, timeout=remaining(600))
             data = r.json()
         except (requests.RequestException, ValueError) as ex:
             r, data = None, {"error": str(ex)}
@@ -109,8 +109,37 @@ def _openrouter_call(model, system, user, max_tokens):
         if attempt < 2:
             wait = 15 * (attempt + 1)
             log(f"  {model}: {err}; {wait}s sonra tekrar")
-            time.sleep(wait)
+            pause(wait)
     raise RuntimeError(f"{model}: {err}")
+
+
+_deadline = None
+
+
+def set_deadline(seconds):
+    """Bu andan itibaren LLM denemeleri için toplam süre; dolunca yeni deneme yapılmaz (iş
+    zaman aşımıyla öldürülüp üretilenler kaybolmasın, eldekiyle kaydedilsin)."""
+    global _deadline
+    _deadline = time.monotonic() + seconds
+
+
+def remaining(default):
+    """Süre sınırına kalan saniye (en fazla default); süre dolduysa DeadlineReached."""
+    if _deadline is None:
+        return default
+    left = _deadline - time.monotonic()
+    if left <= 5:
+        raise DeadlineReached("LLM süre sınırı doldu")
+    return min(default, left)
+
+
+def pause(seconds):
+    """Yeniden deneme beklemesi; süre sınırını aşacaksa beklemeden vazgeçer."""
+    time.sleep(min(seconds, remaining(seconds)))
+
+
+class DeadlineReached(RuntimeError):
+    """Çalıştırmanın LLM süresi doldu; bu çalıştırmada başka model denenmez."""
 
 
 class QuotaExhausted(RuntimeError):
@@ -132,13 +161,13 @@ def _gemini(model, system, user, max_tokens):
     }
     for attempt in range(3):
         # Anahtar URL'de değil başlıkta: hata mesajlarına/loglara sızmasın
-        r = requests.post(url, headers={"x-goog-api-key": key}, json=body, timeout=150)
+        r = requests.post(url, headers={"x-goog-api-key": key}, json=body, timeout=remaining(150))
         if r.status_code == 429 and "PerDay" in r.text:
             raise QuotaExhausted(f"{model}: günlük ücretsiz kota doldu")
         if r.status_code in (429, 500, 503) and attempt < 2:
             wait = 30 * (attempt + 1)
             log(f"  {model} {r.status_code}, {wait}s bekleniyor...")
-            time.sleep(wait)
+            pause(wait)
             continue
         if not r.ok:
             raise RuntimeError(f"{model}: HTTP {r.status_code}")
@@ -191,9 +220,14 @@ def ask_json(system, user, max_tokens=16000, check=None):
         if name in exhausted:
             continue
         try:
+            remaining(1)
             obj = _parse(fn(system, user, max_tokens))
             if check:
                 check(obj)
+        except DeadlineReached as ex:
+            errors.append(str(ex))
+            log(f"  ✗ {ex}; başka model denenmiyor")
+            break
         except QuotaExhausted as ex:
             with _lock:
                 exhausted.add(name)

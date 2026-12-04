@@ -8,7 +8,9 @@ Basitleştirilmiş Gümrük Beyannamesi (BGB) kapsamındaki mikro ihracat kargol
 süreçleri kolaylaştırıldı. Düzenleme ile kargoların aktarma havalimanlarına daha hızlı sevki,
 işlem sürelerinin ve operasyonel maliyetlerin azaltılması hedefleniyor."
 Sayılarda Türkçe biçim kullan (4.526 dolar, %4, 1,87 milyar TL). Uydurma bilgi ekleme: yalnızca
-sana verilen metindeki bilgileri kullan; emin olmadığın rakamı yazma."""
+sana verilen metindeki bilgileri kullan; emin olmadığın rakamı yazma.
+Metin tamamen Türkçe olsun: İngilizce/Almanca vb. kelime bırakma, terimleri Türkçe karşılığıyla yaz
+(ör. oil/Öl → petrol, Lunar New Year → Çin Yeni Yılı)."""
 
 NEWS_SYSTEM = f"""Sen İnovakademi'nin Haftalık Dış Ticaret Bülteni editörüsün. Okuyucular ihracatçı ve
 ithalatçı firmalar. Sana bir haber aday listesi verilecek; bülten için en önemli haberleri seçeceksin.
@@ -33,6 +35,8 @@ Seçim kuralları:
 9. Tarihi belirsiz veya kapsanan dönemden eski görünen (URL'de eski tarih geçen vb.) haberleri alma.
 10. Kaynak çeşitliliği: aynı siteden en fazla 2 haber seç. Aynı haber başka sitelerde de varsa
    onları alt_ids'e ekle.
+11. Güncellik: aylık veri haberlerinde (dış ticaret, enflasyon, işsizlik vb.) yalnızca en son
+   açıklanan ayı anlatanı al; daha yeni ayın verisi açıklanmışken önceki ayı anlatan haberi alma.
 
 {STYLE}
 

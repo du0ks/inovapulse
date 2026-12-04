@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from pipeline import build, config
+from pipeline import sources as build_sources
 
 TODAY = date(2026, 11, 13)  # cuma
 TR_TZ = timezone(timedelta(hours=3))
@@ -35,7 +36,7 @@ def chart_cand(i):
 
 WCI_RAW = {"composite_usd_40ft": 4400.0, "change_pct": 1.0, "assessment_date": "2026-11-12", "text_en": "x",
            "source_url": "https://drewry.co.uk"}
-TRADE_RAW = {"month": "Ekim", "year": 2026, "url": "https://ticaret.gov.tr/x", "published": "2026-11-03",
+TRADE_RAW = {"month": "Ekim", "month_num": 10, "year": 2026, "url": "https://ticaret.gov.tr/x", "published": "2026-11-03",
              "monthly": {"exports": {"billion_usd": 25.0, "yoy_pct": 3.0}, "imports": {"billion_usd": 30.0, "yoy_pct": 1.0}},
              "ytd": {"exports": {"billion_usd": 230.0, "yoy_pct": 2.0}}}
 EVENT_LLM = {"id": 0, "is_event": True, "title": "Türkiye Eğitimi", "description": "Ücretsiz çevrim içi eğitim.",
@@ -239,6 +240,158 @@ class Timing(Base):
         b = build.run(TODAY, fill_missing=True, late=True)
         self.assertTrue(b["charts"]["items"])
         self.assertEqual(b["tr_news"], tr)
+
+
+class Fixes(Base):
+    def test_thursday_run_belongs_to_next_friday(self):
+        self.assertEqual(build.scheduled_date(datetime(2026, 11, 12, 17, 17, tzinfo=TR_TZ)), TODAY)
+        self.assertEqual(build.scheduled_date(datetime(2026, 11, 12, 0, 5, tzinfo=TR_TZ)), TODAY)
+        self.assertEqual(build.scheduled_date(datetime(2026, 11, 18, 9, 0, tzinfo=TR_TZ)), TODAY)  # çarşamba
+        self.assertEqual(build.scheduled_date(datetime(2026, 12, 31, 18, 0, tzinfo=TR_TZ)), date(2027, 1, 1))
+
+    def test_late_first_run_still_cleans(self):
+        """Taslak yokken geç başlayan çalıştırma tam üretir: uzun özetler kısalır, ortak haber ayıklanır."""
+        build.llm.ask_json.side_effect = lambda s, *a, **k: (
+            {"items": [{"id": i, "title": f"B{i}", "summary": LONG_SUMMARY, "alt_ids": []} for i in range(10)],
+             "reserve": []} if s == build.prompts.NEWS_SYSTEM else fake_llm(s, *a, **k))
+        b = build.run(TODAY, fill_missing=True, late=True)
+        self.assertTrue(all(len(x["summary"]) <= build.NEWS_ITEM_MAX for x in b["tr_news"]["items"]))
+
+    def test_late_run_keeps_trade_and_annual(self):
+        old = self.run_bulletin()
+        path = self.dir / "bulletins" / f"{TODAY}.json"
+        old["charts"] = None
+        path.write_text(json.dumps(old))
+        self.src["fetch_trade_official"].return_value = {**TRADE_RAW, "month": "Kasım", "month_num": 11,
+                                                         "monthly": {"exports": {"billion_usd": 30.0}}}
+        b = build.run(TODAY, fill_missing=True, late=True)
+        self.assertEqual(b["trade_data"], old["trade_data"])
+
+    def test_older_week_does_not_move_latest(self):
+        self.run_bulletin()
+        build.run(date(2026, 11, 6))
+        self.assertEqual(json.loads((self.dir / "latest.json").read_text())["date"], TODAY.isoformat())
+        idx = json.loads((self.dir / "index.json").read_text())
+        self.assertEqual([x["date"] for x in idx], [TODAY.isoformat(), "2026-11-06"])
+
+    def test_stale_trade_month_noticed(self):
+        self.src["fetch_trade_official"].return_value = {**TRADE_RAW, "month": "Eylül", "month_num": 9}
+        self.assertIn("trade_data_stale", self.run_bulletin()["notices"])
+        self.src["fetch_trade_official"].return_value = TRADE_RAW
+        self.assertNotIn("trade_data_stale", self.run_bulletin()["notices"])
+
+    def test_bad_event_fields_do_not_drop_section(self):
+        bad = [{**EVENT_LLM, "id": 0, "start_date": "22.12.2026"},
+               {**EVENT_LLM, "id": 0, "relevance": "yüksek", "title": "Başka"},
+               "bozuk",
+               {**EVENT_LLM, "id": 0, "title": "Bugün başlıyor", "start_date": TODAY.isoformat()},
+               {**EVENT_LLM, "id": 0, "title": "Sağlam", "relevance": "8"}]
+        build.llm.ask_json.side_effect = lambda s, *a, **k: {"events": bad} if s == build.prompts.EVENT_SYSTEM \
+            else fake_llm(s, *a, **k)
+        b = self.run_bulletin()
+        self.assertEqual(b["event"]["selected"]["title"], "Sağlam")
+        self.assertEqual(build.dates_in("31 Kasım 2026 ve 2 Aralık 2026"), [date(2026, 12, 2)])
+
+    def test_chart_check_counts_valid_ids(self):
+        build.llm.ask_json.side_effect = lambda s, *a, **k: (
+            k["check"]({"items": [{"id": 0, "summary": SUMMARY * 2, "title": "Grafik bir"},
+                                  {"id": 99, "summary": SUMMARY * 2, "title": "Grafik iki"}]})
+            if s == build.prompts.CHARTS_SYSTEM else fake_llm(s, *a, **k))
+        b = self.run_bulletin()
+        self.assertTrue(any("Grafik" in w for w in b["warnings"]))
+
+    def test_wci_number_from_llm_is_checked(self):
+        self.assertEqual(build.to_num("4,308"), 4308.0)
+        self.assertEqual(build.to_num("4.308"), 4308.0)
+        self.assertEqual(build.to_num("2,5"), 2.5)
+        self.assertIsNone(build.to_num("yok"))
+        (self.dir / "wci_history.json").write_text(json.dumps([{"date": "2026-11-05", "composite": 4300.0}]))
+        self.src["fetch_drewry"].return_value = {**WCI_RAW, "composite_usd_40ft": None}
+        build.llm.ask_json.side_effect = lambda s, *a, **k: (
+            {"paragraphs": ["12 Kasım itibarıyla endeks yükseldi."], "composite_usd_40ft": "1,200"}
+            if s == build.prompts.WCI_SYSTEM else fake_llm(s, *a, **k))
+        b = self.run_bulletin()
+        self.assertIsNone(b["wci"]["composite_usd_40ft"])
+        self.assertIn("wci_suspect", b["notices"])
+
+    def test_stale_wci_noticed(self):
+        self.src["fetch_drewry"].return_value = {**WCI_RAW, "assessment_date": "2026-11-05"}
+        self.assertIn("Drewry", self.run_bulletin()["notices"].get("wci", ""))
+
+    def test_last_weeks_news_not_reused(self):
+        self.write_prev(tr_news={"items": [{"url": f"https://site{i}.com/haber"} for i in range(12)]})
+        self.src["fetch_ticaret"].return_value = [cand(i) for i in range(24)]
+        b = self.run_bulletin()
+        self.assertFalse({f"https://site{i}.com/haber" for i in range(12)} & {x["url"] for x in b["tr_news"]["items"]})
+
+    def test_annual_card_prefers_newest_year(self):
+        with mock.patch.dict(config.ANNUAL_EXPORTS_OVERRIDE, {2025: 275.844}, clear=True):
+            self.src["fetch_trade_official"].return_value = {**TRADE_RAW, "annual": {"year": 2025, "exports_billion_usd": 273.4}}
+            self.assertEqual(self.run_bulletin()["annual_exports_card"]["value"], "275.844 Milyar $")
+            self.src["fetch_trade_official"].return_value = {**TRADE_RAW, "annual": {"year": 2026, "exports_billion_usd": 290.1}}
+            self.assertEqual(self.run_bulletin()["annual_exports_card"]["label"], "2026 Türkiye İhracatı")
+
+    def test_llm_field_has_no_duplicates(self):
+        self.run_bulletin()
+        build.llm.used_models.update({"gemini:a", "gemini:b"})
+        try:
+            old = json.loads((self.dir / "bulletins" / f"{TODAY}.json").read_text())
+            old["llm"] = "gemini:a, gemini:b"
+            old["charts"] = None
+            (self.dir / "bulletins" / f"{TODAY}.json").write_text(json.dumps(old))
+            b = build.run(TODAY, fill_missing=True)
+            self.assertEqual(b["llm"], "gemini:a, gemini:b")
+        finally:
+            build.llm.used_models.clear()
+
+
+class Trade(unittest.TestCase):
+    def test_amount_formats(self):
+        f = build_sources._trade_figures("İhracat, %2,1 oranında artarak 24,5 milyar dolar oldu. "
+                                         "İthalat %3 oranında azalarak 30 milyar 120 milyon dolar oldu.")
+        self.assertEqual(f["exports"], {"billion_usd": 24.5, "yoy_pct": 2.1})
+        self.assertEqual(f["imports"], {"billion_usd": 30.12, "yoy_pct": -3.0})
+
+    def test_unparsable_page_raises_instead_of_older_month(self):
+        with mock.patch.object(build_sources, "ticaret_article", return_value=("t", None, "Kalıp değişti.")):
+            with self.assertRaises(RuntimeError):
+                build_sources.fetch_trade_month(2026, 11)
+
+
+class Deadline(unittest.TestCase):
+    def tearDown(self):
+        build.llm._deadline = None
+
+    def test_deadline_stops_trying_models(self):
+        calls = []
+        build.llm.set_deadline(0)
+        with mock.patch.object(build.llm, "_attempts", return_value=[("a", lambda *x: calls.append(1) or "{}")] * 3):
+            with self.assertRaises(RuntimeError):
+                build.llm.ask_json("s", "u")
+        self.assertEqual(calls, [])
+
+
+class Check(unittest.TestCase):
+    def test_problems(self):
+        from pipeline import check
+        self.assertTrue(check.problems(None)[0])
+        good = {"tr_news": {"items": [{}] * 10}, "intl_news": {"items": [{}] * 10},
+                "trade_data": {"exports_billion_usd": 25}, "wci": {"paragraphs": ["x"]},
+                "next_week": {"days": [{}] * 6}, "charts": {"items": [{}, {}]}, "event": {"selected": {}}}
+        self.assertEqual(check.problems(good)[0], [])
+        bad = {**good, "tr_news": {"items": [{}] * 10}, "notices": {"tr_news": "Türkiye haberleri modelsiz, ..."}}
+        self.assertTrue(check.problems(bad)[0])
+
+    def test_fails_only_after_friday_morning(self):
+        from pipeline import check
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(config, "DATA_DIR", Path(tmp)), \
+                mock.patch.object(check, "live_index", return_value=[{"date": "2026-11-06"}]), \
+                mock.patch("sys.argv", ["check"]):
+            for now, code in ((datetime(2026, 11, 12, 22, 0, tzinfo=TR_TZ), 0),
+                              (datetime(2026, 11, 13, 8, 30, tzinfo=TR_TZ), 1)):
+                with mock.patch.object(check, "datetime", mock.Mock(wraps=datetime, now=lambda tz=None: now,
+                                                                     combine=datetime.combine, min=datetime.min)):
+                    self.assertEqual(check.main(), code)
 
 
 if __name__ == "__main__":

@@ -8,8 +8,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Color+Emoji&family=Roboto:ital,wght@0,400;0,700;1,400;1,700&display=swap">
-<link rel="stylesheet" href="style.css">
-<link rel="stylesheet" href="sheet.css">
+<link rel="stylesheet" href="style.css?v=2026-12-04">
+<link rel="stylesheet" href="sheet.css?v=2026-12-04">
 </head>
 <body>
 <header class="bar">
@@ -44,7 +44,15 @@
 <dialog id="dialog"><div id="dialogBody"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
 <div id="preview" hidden><div id="sheet"></div></div>
-<script src="app.js"></script>
-<script src="sheet.js"></script>
+<script src="app.js?v=2026-12-04"></script>
+<script src="sheet.js?v=2026-12-04"></script>
+<script>
+// app.js hiç çalışamadıysa (çok eski tarayıcı) "Yükleniyor…" sonsuza dek kalmasın
+if (!window.__panel) {
+  var el = document.querySelector("#app .loading");
+  if (el) el.innerHTML = "Panel bu tarayıcıda açılamadı. Lütfen Chrome, Edge veya Firefox'un güncel sürümüyle açın.";
+}
+</script>
+<noscript><p class="loading">Panel için JavaScript gerekli.</p></noscript>
 </body>
 </html>

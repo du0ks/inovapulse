@@ -481,17 +481,22 @@ MONTH_SLUGS = ["ocak", "subat", "mart", "nisan", "mayis", "haziran", "temmuz", "
 
 
 def _tr_amount(s):
-    """'25 milyar 976 milyon' → 25.976 (milyar $)"""
-    m = re.match(r"(\d+)\s*milyar(?:\s*(\d+)\s*milyon)?", s.strip())
+    """'25 milyar 976 milyon' → 25.976, '24,5 milyar' → 24.5 (milyar $)"""
+    m = re.match(r"([\d.,]+)\s*milyar(?:\s*([\d.,]+)\s*milyon)?", s.strip())
     if not m:
         return None
-    return int(m.group(1)) + int(m.group(2) or 0) / 1000
+    num = lambda x: float(x.replace(".", "").replace(",", "."))
+    try:
+        return num(m.group(1)) + (num(m.group(2)) / 1000 if m.group(2) else 0)
+    except ValueError:
+        return None
 
 
 def _trade_figures(block):
     out = {}
     for key, word in (("exports", "İhracat"), ("imports", "İthalat"), ("volume", "Dış ticaret hacmi")):
-        m = re.search(word + r",?\s*%(-?[\d,]+)\s*oranında\s*(artarak|azalarak)\s*([^,]+?dolar)", block)
+        m = re.search(word + r",?\s*%(-?[\d,]+)\s*oranında\s*(artarak|azalarak)\s*"
+                      r"([\d.,]+\s*milyar(?:\s*[\d.,]+\s*milyon)?(?:\s*[\d.,]+\s*bin)?\s*dolar)", block)
         if m:
             pct = float(m.group(1).replace(",", "."))
             out[key] = {"billion_usd": _tr_amount(m.group(3)),
@@ -511,8 +516,9 @@ def fetch_trade_month(y, m):
     month_name = list(TR_MONTHS)[m - 1]
     split = re.search(r"Ocak\s*-\s*" + month_name + r"\s*döneminde", body or "")
     monthly = _trade_figures(body[:split.start()] if split else body or "")
-    if "exports" not in monthly:
-        return None
+    if not (monthly.get("exports") or {}).get("billion_usd"):
+        # Sayfa var ama metin kalıbı değişmiş: sessizce önceki aya düşülmez, haberlerden çıkarılır
+        raise RuntimeError(f"{month_name} {y} dış ticaret sayfası okunamadı (metin kalıbı değişmiş olabilir): {url}")
     return {"year": y, "month_num": m, "month": month_name, "url": url,
             "published": pub.isoformat() if pub else None, "text": body,
             "monthly": monthly, "ytd": _trade_figures(body[split.start():]) if split else {}}

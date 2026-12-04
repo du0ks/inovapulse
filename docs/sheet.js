@@ -65,7 +65,14 @@ function uploadButton(label, onDone) {
 
 // PDF'te tıklanabilir bağlantı (Chrome/Edge PDF'e bağlantı olarak yazar)
 function pdfLink(url, text) {
-  return h("a", { class: "sh-a", href: url, target: "_blank", rel: "noopener" }, text);
+  const u = safeUrl(url);
+  return u ? h("a", { class: "sh-a", href: u, target: "_blank", rel: "noopener" }, text) : h("span", {}, text);
+}
+
+// Görsel kaynağı: yüklenen (data:) ya da http(s) adresi; Referer gönderilmez (panelde olduğu gibi)
+function sheetImg(src, attrs = {}) {
+  const u = String(src || "").startsWith("data:") ? src : safeUrl(src);
+  return u ? h("img", { ...attrs, src: u, referrerpolicy: "no-referrer" }) : null;
 }
 
 // Metindeki adresleri kısa, tıklanabilir bağlantıya çevirir (uzun adres satırı taşırmasın)
@@ -158,7 +165,7 @@ function fitBox(name, max, min, cls, ...body) {
 
 function page1(problems) {
   const w = doc.wci || {};
-  const chart = w.chart_image ? h("img", { src: w.chart_image, alt: "WCI grafiği" }) : wciChart(history, w.assessment_date);
+  const chart = w.chart_image ? sheetImg(w.chart_image, { alt: "WCI grafiği" }) : wciChart(history, w.assessment_date);
   const hasWci = (w.paragraphs || []).length > 0;
   if (!hasWci) problems.push("WCI metni boş; bölüm PDF'e alınmadı.");
   else if (!chart) problems.info.push("WCI grafiği için yeterli veri yok; metin tam genişlikte gösteriliyor.");
@@ -188,7 +195,7 @@ function page1(problems) {
       heading(c.title || ""),
       h("div", { class: `sh-chart-row${c.image ? "" : " noimg"}` },
         h("figure", { class: "sh-chart-img" },
-          c.image ? h("img", { src: c.image, alt: "" }) : null,
+          c.image ? sheetImg(c.image, { alt: "" }) : null,
           h("figcaption", { class: "sh-src" }, "Kaynak: ", pdfLink(c.url || "https://www.visualcapitalist.com", "www.visualcapitalist.com"))),
         fitBox(`${i + 1}. grafik haberi metni`, 10, 7.5, "sh-text", h("p", {}, c.summary || "")))))) : null);
 }
@@ -242,9 +249,9 @@ function flowBlocks(problems) {
         // Açıklama varsa görsel sola yaslanır, metin görselin yanından ve altından akar
         pod?.text
           ? fitBox("Podcast açıklaması", 9.5, 7, "sh-pod-text",
-            pod.image ? h("img", { class: "sh-pod-float", src: pod.image, alt: "" }) : null,
+            pod.image ? sheetImg(pod.image, { class: "sh-pod-float", alt: "" }) : null,
             pod.text.split(/\n+/).map((p) => h("p", {}, linkify(p))))
-          : h("div", { class: "sh-pod-img" }, h("img", { src: pod.image, alt: "" }))) : null),
+          : h("div", { class: "sh-pod-img" }, sheetImg(pod.image, { alt: "" }))) : null),
     tr.length ? { news: { title: "Türkiye'deki Gelişmeler", items: tr,
       lead: "Türkiye ve yurt dışında bu hafta hangi gelişmeler oldu? Birlikte bir göz atalım." } } : null,
     intl.length ? { news: { title: "Yurt Dışındaki Gelişmeler", items: intl } } : null,
@@ -450,6 +457,8 @@ function printSheet() {
 // ---- önizleme penceresi -----------------------------------------------------
 
 async function openPreview() {
+  if (!doc) { toast("Bülten henüz yüklenmedi."); return; }
+  flushSave();
   const ov = document.getElementById("preview");
   const sheet = document.getElementById("sheet");
   const msg = h("div", { class: "pv-msg" }, "Hazırlanıyor…");
@@ -461,7 +470,14 @@ async function openPreview() {
     msg, sheet);
   ov.hidden = false;
   document.body.classList.add("previewing");
-  const problems = await buildSheet();
+  let problems;
+  try { problems = await buildSheet(); }
+  catch (e) {
+    console.error("PDF hazırlanamadı", e);
+    msg.replaceChildren(h("div", { class: "pv-warn" }, h("b", {}, "PDF hazırlanamadı: "), String(e?.message || e),
+      ". Sayfayı yenileyip yeniden deneyin."));
+    return;
+  }
   // Dar ekranlarda sayfaları sığdır (yazdırırken 1'e döner)
   sheet.style.zoom = Math.min(1, (window.innerWidth - 24) / sheet.querySelector(".sh-page").offsetWidth);
   msg.replaceChildren(
@@ -480,16 +496,41 @@ function closePreview() {
   document.body.classList.remove("previewing");
 }
 
-// Ctrl+P ile doğrudan yazdırılırsa da güncel bülten sığdırılmış olarak basılsın
+// Ctrl+P ile doğrudan yazdırılırsa da güncel bülten sığdırılmış olarak basılsın. Burada beklenemediği için
+// henüz yüklenmemiş görseller boş kutu bırakmasın diye çıkarılır (görseller sayfa açılınca önceden indirilir).
 window.addEventListener("beforeprint", () => {
   if (document.body.classList.contains("previewing") || !doc) return;
-  const ov = document.getElementById("preview"), root = document.getElementById("sheet");
-  ov.hidden = false;
-  document.body.classList.add("previewing");
-  const problems = newProblems();
-  root.style.zoom = 1;
-  const blocks = flowBlocks(problems);
-  root.replaceChildren(page1(problems));
-  layoutSheet(root, blocks, problems);
-  window.addEventListener("afterprint", closePreview, { once: true });
+  try {
+    const ov = document.getElementById("preview"), root = document.getElementById("sheet");
+    ov.hidden = false;
+    document.body.classList.add("previewing");
+    const problems = newProblems();
+    root.style.zoom = 1;
+    const blocks = flowBlocks(problems);
+    const stage = sheetPage(...blocks.filter((b) => !b.news));
+    root.replaceChildren(page1(problems), stage);
+    for (const im of root.querySelectorAll("img")) {
+      if (im.complete && im.naturalWidth) continue;
+      const row = im.closest(".sh-chart-row");
+      if (row) row.classList.add("noimg");
+      im.remove();
+    }
+    stage.remove();
+    layoutSheet(root, blocks, problems);
+    window.addEventListener("afterprint", closePreview, { once: true });
+  } catch (e) { console.error("Yazdırma düzeni hazırlanamadı", e); }
 });
+
+// Grafik görselleri ve emoji fontu önceden indirilsin; Ctrl+P'de önbellekten hemen gelsin
+function warmSheetAssets() {
+  if (!doc) return;
+  const srcs = [doc.wci?.chart_image, ...(doc.charts?.items || []).slice(0, 2).map((c) => c.image), podcast()?.image];
+  for (const s of srcs) {
+    const u = String(s || "").startsWith("data:") ? s : safeUrl(s);
+    if (!u) continue;
+    const im = new Image();
+    im.referrerPolicy = "no-referrer";
+    im.src = u;
+  }
+  try { document.fonts.load('10pt "Noto Color Emoji"', "🇹🇷"); document.fonts.load("10pt Roboto"); } catch {}
+}

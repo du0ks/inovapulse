@@ -8,6 +8,26 @@ let storeKey = null;
 let base = null;       // düzenlemelerin üzerine yapıldığı sunucu verisi
 let history = [];
 let isLatest = true;
+let latestKnown = null;  // sayfa açıldığında index.json'daki en yeni tarih
+let fallbackNote = null; // en yeni bülten açılamadıysa üstte kalıcı uyarı
+window.__panel = true;   // index.html: betik hiç çalışmadıysa (eski tarayıcı) uyarı gösterir
+
+const clone = (x) => JSON.parse(JSON.stringify(x));
+
+// Eski Firefox (ESR 128 dahil) plaintext-only desteklemez; geçersiz değer düzenlemeyi kapatır
+const EDIT_MODE = (() => {
+  const d = document.createElement("div");
+  try { d.contentEditable = "plaintext-only"; } catch { return "true"; }
+  return d.contentEditable === "plaintext-only" ? "plaintext-only" : "true";
+})();
+if (EDIT_MODE === "true") {
+  // Biçimli yapıştırma yerine düz metin
+  document.addEventListener("paste", (e) => {
+    if (!e.target.closest?.("[contenteditable]")) return;
+    e.preventDefault();
+    document.execCommand("insertText", false, (e.clipboardData || window.clipboardData).getData("text"));
+  });
+}
 
 // ---- ikonlar (Lucide çizgi ikonlarından) ---------------------------------
 
@@ -76,10 +96,42 @@ function sourceName(x) {
   return s && s !== "Google News" ? s : host(x.url);
 }
 
-let saveTimer;
+// Panelde kullanılmayan büyük alanlar tarayıcıya kaydedilmez (sunucudaki taslaktan yeniden gelir)
+const NOT_SAVED = ["candidates", "calendar_raw"];
+const slim = (d) => {
+  if (!d || typeof d !== "object") return d;
+  const o = { ...d };
+  NOT_SAVED.forEach((k) => delete o[k]);
+  return o;
+};
+
+// Yalnızca en yeni birkaç bültenin düzenlemeleri tutulur; depo dolup kayıtlar sessizce kaybolmasın
+function pruneSaved(keep = 3) {
+  try {
+    const keys = Object.keys(localStorage).filter((k) => k.startsWith("bulten3:") && k !== storeKey).sort().reverse();
+    keys.slice(Math.max(0, keep - 1)).forEach((k) => localStorage.removeItem(k));
+  } catch {}
+}
+
+let saveTimer, pending = false, saveWait;
+// Her tuşta 1 MB'lık yazma olmasın: kayıt kısa bir beklemeyle toplu yapılır
 function save() {
-  try { localStorage.setItem(storeKey, JSON.stringify({ base, doc })); }
-  catch { toast("Değişiklik kaydedilemedi: tarayıcı deposu dolu (büyük görselleri kaldırmayı deneyin)."); return; }
+  pending = true;
+  clearTimeout(saveWait);
+  saveWait = setTimeout(flushSave, 300);
+}
+
+function flushSave() {
+  clearTimeout(saveWait);
+  if (!pending || !storeKey || !doc) return;
+  pending = false;
+  const data = JSON.stringify({ base: slim(base), doc: slim(doc) });
+  try { localStorage.setItem(storeKey, data); pruneSaved(); }
+  catch {
+    pruneSaved(1); // eski haftaları silip bir kez daha dene
+    try { localStorage.setItem(storeKey, data); }
+    catch { toast("Değişiklik kaydedilemedi: tarayıcı deposu dolu (büyük görselleri kaldırmayı deneyin)."); return; }
+  }
   const el = $(".saved");
   if (el) {
     el.textContent = "Kaydedildi";
@@ -90,7 +142,7 @@ function save() {
 
 // Düzenlenebilir metin: obj[key] değerini günceller
 function editable(tag, obj, key, attrs = {}) {
-  const el = h(tag, { ...attrs, contenteditable: "plaintext-only", spellcheck: "true" }, obj?.[key] ?? "");
+  const el = h(tag, { ...attrs, contenteditable: EDIT_MODE, spellcheck: "true" }, obj?.[key] ?? "");
   el.addEventListener("input", () => { obj[key] = el.innerText.trim(); save(); });
   return el;
 }
@@ -136,12 +188,16 @@ function normalizeWeek(d) {
   d.next_week = { ...(d.next_week || {}), days };
 }
 
+// Türkiye saatine göre içinde bulunulan haftanın cuması (cuma 00:00'dan itibaren o gün; perşembe ise geçen cuma)
+function thisFriday() {
+  const t = new Date(Date.now() + 3 * 3600e3); // TSİ = UTC+3 (yaz saati yok)
+  t.setUTCDate(t.getUTCDate() - ((t.getUTCDay() + 2) % 7));
+  return t.toISOString().slice(0, 10);
+}
+
 // Son bülten, içinde bulunulan haftanın cumasından eskiyse bu haftanınki üretilememiştir
 function isStale() {
-  if (!isLatest || !doc?.date) return false;
-  const now = new Date();
-  const fri = new Date(now.getFullYear(), now.getMonth(), now.getDate() - ((now.getDay() + 2) % 7));
-  return new Date(doc.date + "T23:59:59") < fri;
+  return !!(isLatest && doc?.date && doc.date < thisFriday());
 }
 
 function shortDate(iso) {
@@ -149,8 +205,14 @@ function shortDate(iso) {
   const d = new Date(String(iso).slice(0, 10) + "T12:00:00");
   return isNaN(d) ? "" : `${d.getDate()} ${MONTHS[d.getMonth()]}`;
 }
+// YYYY-AA-GG gün olarak (saat dilimi kaydırmasın)
+function dayDate(iso, withYear = true) {
+  const d = new Date(String(iso || "").slice(0, 10) + "T12:00:00");
+  return isNaN(d) ? "" : `${d.getDate()} ${MONTHS[d.getMonth()]}${withYear ? ` ${d.getFullYear()}` : ""}`;
+}
 function longDate(iso) {
   const d = new Date(iso);
+  if (!iso || isNaN(d)) return "";
   return `${d.getDate()} ${MONTHS[d.getMonth()]} ${DAYS[d.getDay()]}, ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
@@ -227,11 +289,13 @@ function checklist() {
 }
 
 function noticeBox() {
-  doc.checks ||= {};
+  doc.checks = doc.checks || {};
   const items = checklist();
   const left = items.filter((x) => !doc.checks[x.id]).length;
-  if (isStale()) return h("div", { class: "notice" }, h("h2", {}, `Bu, ${doc.date_tr} tarihli bülten`),
-    h("p", {}, "Bu haftanın bülteni henüz hazır değil. Bu sayıyı müşterilere göndermeyin."));
+  if (isStale()) return h("div", { class: "notice stale", role: "alert" },
+    h("h2", {}, `Bu haftanın bülteni henüz yayımlanmadı. Gösterilen: ${doc.date_tr}`),
+    h("p", {}, `${dayDate(thisFriday())} tarihli bülten hazır değil. Bu sayıyı müşterilere göndermeyin. `,
+      "Yeni bülten hazır olduğunda bu sayfa sizi uyarır; birkaç dakika sonra yeniden bakabilirsiniz."));
   if (!left) return h("div", { class: "notice ok" }, icon("check"), "Kontroller tamam. Bülten yayına hazır.");
   return h("div", { class: "notice" },
     h("h2", {}, `Yayından önce kontrol edin (${left})`),
@@ -263,7 +327,7 @@ function wciSection() {
         : ["PDF'teki grafik son 12 ayın verisinden otomatik çizilir. ",
           uploadButton("Drewry grafiği yükle", (img) => { w.chart_image = img; save(); render(); })]),
     h("div", { class: "meta" },
-      `${w.assessment_date ? new Date(w.assessment_date).toLocaleDateString("tr-TR", { day: "numeric", month: "long" }) + " değerlendirmesi · " : ""}`,
+      `${w.assessment_date ? dayDate(w.assessment_date, false) + " değerlendirmesi · " : ""}`,
       link(view, "Drewry grafiğini aç ↗")));
 }
 
@@ -281,16 +345,18 @@ function spark(hist) {
   return s;
 }
 
+// Kutular veriden hesaplanır; yalnızca kullanıcı bir kutuyu düzenlerse doc.trade_cards olarak saklanır.
+// Saklanmış kutuda boş kalan değer, sonradan gelen veriyle dolar.
 function tradeCards() {
   const t = doc.trade_data || {};
-  if (!doc.trade_cards) {
-    const fmt = (v) => v != null ? `${Number(v).toFixed(3)} Milyar $` : "";
-    doc.trade_cards = [
-      { label: doc.annual_exports_card?.label || "Yıllık İhracat", value: doc.annual_exports_card?.value || "" },
-      { label: `${t.month || ""} Ayı Türkiye İhracatı`.trim(), value: fmt(t.exports_billion_usd) },
-      { label: `${t.month || ""} Ayı Türkiye İthalatı`.trim(), value: fmt(t.imports_billion_usd) },
-    ];
-  }
+  const fmt = (v) => v != null ? `${Number(v).toFixed(3)} Milyar $` : "";
+  const auto = [
+    { label: doc.annual_exports_card?.label || "Yıllık İhracat", value: doc.annual_exports_card?.value || "" },
+    { label: `${t.month || ""} Ayı Türkiye İhracatı`.trim(), value: fmt(t.exports_billion_usd) },
+    { label: `${t.month || ""} Ayı Türkiye İthalatı`.trim(), value: fmt(t.imports_billion_usd) },
+  ];
+  if (!Array.isArray(doc.trade_cards)) return auto;
+  doc.trade_cards.forEach((c, i) => { if (c && !c.value && auto[i]?.value) c.value = auto[i].value; });
   return doc.trade_cards;
 }
 
@@ -305,7 +371,7 @@ function tradeSection() {
     seen.add(k); return true;
   }).slice(0, 3);
   return section(2, "Türkiye İthalat ve İhracat Verileri", T.trade,
-    h("div", { class: "figures" }, cards.map((k) => h("div", {},
+    h("div", { class: "figures", oninput: () => { if (!doc.trade_cards) doc.trade_cards = cards; } }, cards.map((k) => h("div", {},
       editable("div", k, "label", { class: "lbl" }),
       editable("div", k, "value", { class: `val ${k.value ? "" : "missing"}`, "data-ph": "Rakamı yazın" })))),
     t.summary != null ? editable("p", t, "summary") : null,
@@ -319,7 +385,7 @@ function chartsSection(no) {
   if (!c?.items?.length) return section(no, "Grafik Haberleri", null,
     h("p", { class: "empty" }, "Bu hafta grafik haberi hazırlanamadı. ",
       link("https://www.visualcapitalist.com/", "Visual Capitalist'i açın ↗")));
-  c.reserve ||= [];
+  c.reserve = c.reserve || [];
   const swap = (i, j) => {
     const [r] = c.reserve.splice(j, 1);
     const [x] = c.items.splice(i, 1, { ...r, summary: r.summary || "" });
@@ -342,7 +408,7 @@ function chartsSection(no) {
 }
 
 function eventSection(no) {
-  doc.event ||= { selected: null, alternatives: [] };
+  doc.event = doc.event || { selected: null, alternatives: [] };
   const ev = doc.event;
   const e = ev.selected;
   const fact = (label, key, ph) => [h("dt", {}, label), h("dd", {}, editable("span", e, key, { "data-ph": ph }))];
@@ -387,7 +453,7 @@ function savePodcast(patch) {
 
 function podcastSection(no) {
   const pod = podcast() || {};
-  const text = h("p", { class: "pod-text", contenteditable: "plaintext-only", spellcheck: "true",
+  const text = h("p", { class: "pod-text", contenteditable: EDIT_MODE, spellcheck: "true",
     "data-ph": "Bu haftaki bölümün açıklaması (konuk, konu, nereden dinlenir)" }, pod.text || "");
   text.addEventListener("input", () => { savePodcast({ text: text.innerText.trim() }); save(); });
   return section(no, "İhracat Muhabbetleri Podcast", T.podcast,
@@ -415,7 +481,7 @@ function keepOpen(id, el) {
 function newsSection(no, key, title, heading) {
   const sec = doc[key];
   if (!sec) return section(no, title, null, h("p", { class: "empty" }, "Bu bölüm bu hafta hazırlanamadı."));
-  sec.reserve ||= [];
+  sec.reserve = sec.reserve || [];
   const move = (i, d) => { const [x] = sec.items.splice(i, 1); sec.items.splice(i + d, 0, x); save(); render(); };
   const remove = (i) => { const [x] = sec.items.splice(i, 1); sec.reserve.unshift(x); save(); render(); toast("Haber çıkarıldı. Önerilen haberler listesinden geri ekleyebilirsiniz."); };
   const add = (i) => { const [x] = sec.reserve.splice(i, 1); sec.items.push(x); save(); render(); };
@@ -456,7 +522,7 @@ function render() {
     h("div", { class: "intro" },
       h("h1", {}, doc.date_tr, " ", h("span", { class: "issue-no" }, "· Sayı ",
         (() => {
-          const el = h("span", { contenteditable: "plaintext-only", class: "issue-edit", title: "Sayı numarasını düzeltmek için tıklayın" }, issueNo);
+          const el = h("span", { contenteditable: EDIT_MODE, class: "issue-edit", title: "Sayı numarasını düzeltmek için tıklayın" }, issueNo);
           el.addEventListener("input", () => {
             const n = el.innerText.replace(/\D/g, "");
             if (n) { doc.issue = `${String(doc.issue || doc.date).slice(0, 4)} / ${n}`; save(); }
@@ -466,6 +532,7 @@ function render() {
       h("p", {}, isLatest
         ? `Taslak ${longDate(doc.generated_at)} itibarıyla hazırlandı. Metinlere tıklayarak düzenleyebilirsiniz.`
         : "Geçmiş bir bülteni görüntülüyorsunuz.")),
+    fallbackNote ? h("div", { class: "notice stale", role: "alert" }, h("h2", {}, "En yeni bülten açılamadı"), h("p", {}, fallbackNote)) : null,
     isLatest ? noticeBox() : null,
     h("article", { class: "paper" },
       wciSection(),
@@ -519,9 +586,10 @@ const ACTIONS = {
       [h("button", { class: "btn", type: "button", onclick: () => d.close() }, "Vazgeç"),
        h("button", { class: "btn primary", type: "button", onclick: async () => {
          d.close();
+         pending = false; clearTimeout(saveWait);
          try { localStorage.removeItem(storeKey); } catch {}
-         await load(doc.date);
-         toast("Otomatik taslak yeniden yüklendi.");
+         try { await load(doc.date); toast("Otomatik taslak yeniden yüklendi."); }
+         catch (e) { console.error(e); toast("Taslak yüklenemedi; sayfayı yenileyin."); }
        } }, "Geri al")]);
   },
 };
@@ -556,21 +624,116 @@ function readSaved(date) {
   } catch { return null; }
 }
 
-async function load(date) {
+// Yalnızca ağ/okuma hatası fırlatır; geri düşme kararı buna göre verilir
+async function fetchBulletin(date) {
   const url = date ? `data/bulletins/${date}.json` : "data/latest.json";
   const res = await fetch(url, { cache: "no-store" });
   if (!res.ok) throw new Error(`${url}: ${res.status}`);
   const fresh = await res.json();
-  normalizeWeek(fresh);
-  // Anahtar yalnızca tarihten oluşur: geciken bir çalıştırma düzenlemeleri silmez, merge3 ile birleşir
-  storeKey = `bulten3:${fresh.date}`;
-  const saved = readSaved(fresh.date);
-  base = structuredClone(fresh);  // doc düzenlendikçe base değişmesin
-  doc = saved?.doc ? merge3(saved.base, saved.doc, fresh) : fresh;
-  normalizeWeek(doc);
-  render();
+  if (!fresh?.date) throw new Error(`${url}: tarih yok`);
   return fresh;
 }
+
+// Düzenlemeleri birleştirip çizer. Buradaki bir hata eski haftaya düşürmez, hata ekranı gösterir.
+function show(fresh) {
+  flushSave(); // önceki bültenin bekleyen kaydı kendi anahtarına yazılsın
+  try {
+    normalizeWeek(fresh);
+    // Anahtar yalnızca tarihten oluşur: geciken bir çalıştırma düzenlemeleri silmez, merge3 ile birleşir
+    storeKey = `bulten3:${fresh.date}`;
+    const saved = readSaved(fresh.date);
+    base = clone(fresh);  // doc düzenlendikçe base değişmesin
+    doc = saved?.doc ? merge3(saved.base, saved.doc, fresh) : fresh;
+    normalizeWeek(doc);
+    render();
+    if (typeof warmSheetAssets === "function") setTimeout(warmSheetAssets, 1500);
+  } catch (e) {
+    console.error("Bülten gösterilemedi", e);
+    errorScreen(e, fresh.date);
+  }
+}
+
+function errorScreen(e, date) {
+  doc = null;
+  app.replaceChildren(h("div", { class: "notice stale", role: "alert" },
+    h("h2", {}, `${dayDate(date)} tarihli bülten gösterilemedi`),
+    h("p", {}, "Bu tarayıcıda kayıtlı düzenlemeler yeni taslakla uyuşmuyor olabilir. ",
+      "Düzenlemelerinizi silip taslağı yeniden yükleyebilir ya da sayfayı yenileyebilirsiniz."),
+    h("p", { class: "meta" }, `Hata: ${e?.message || e}`),
+    h("div", { class: "dlg-actions", style: "justify-content:flex-start" },
+      h("button", { class: "btn primary", type: "button", onclick: () => {
+        try { localStorage.removeItem(`bulten3:${date}`); } catch {}
+        location.reload();
+      } }, "Düzenlemelerimi sil ve yeniden yükle"),
+      h("button", { class: "btn", type: "button", onclick: () => location.reload() }, "Sayfayı yenile"))));
+}
+
+let loadSeq = 0;
+// Sonradan başlatılan yükleme kazanır; geç gelen eski yanıt ekrana yazılmaz
+async function load(date) {
+  const seq = ++loadSeq;
+  const fresh = await fetchBulletin(date);
+  if (seq !== loadSeq) return null;
+  show(fresh);
+  return fresh;
+}
+
+async function fetchIndex() {
+  const res = await fetch(`data/index.json?t=${Date.now()}`, { cache: "no-store" });
+  if (!res.ok) throw new Error(`index.json: ${res.status}`);
+  const idx = await res.json();
+  return Array.isArray(idx) ? idx.filter((x) => x?.date).sort((a, b) => b.date.localeCompare(a.date)) : [];
+}
+
+function fillArchive(idx) {
+  const sel = $("#archive"), cur = sel.value;
+  sel.replaceChildren(...idx.map((x, i) => h("option", { value: x.date },
+    `${dayDate(x.date)}${i === 0 && idx.length > 1 ? " (son)" : ""}`)));
+  if (cur && idx.some((x) => x.date === cur)) sel.value = cur;
+}
+
+// ---- yeni bülten denetimi --------------------------------------------------
+// Açık kalan sekme (ör. sabahtan beri açık) yeni bülten yayımlanınca bunu fark eder
+
+let lastCheck = 0, lastStale = null;
+async function checkNew() {
+  lastCheck = Date.now();
+  let idx;
+  try { idx = await fetchIndex(); } catch { return; }
+  const newest = idx[0]?.date;
+  const shown = isLatest && doc ? doc.date : latestKnown;
+  if (newest && shown && newest > shown) {
+    fillArchive(idx);
+    newBar(newest);
+  }
+  if (isStale() !== lastStale) { lastStale = isStale(); if (doc) render(); }
+}
+
+function newBar(date) {
+  let bar = $("#newBar");
+  if (!bar) {
+    bar = h("div", { id: "newBar", class: "new-bar", role: "alert" });
+    document.body.prepend(bar);
+  }
+  bar.replaceChildren(h("span", {}, `Yeni bülten hazır: ${dayDate(date)}.`),
+    h("button", { class: "btn primary small", type: "button", onclick: () => { flushSave(); location.reload(); } }, "Yükle"));
+}
+
+function watchForNew() {
+  const maybe = () => { if (document.visibilityState !== "hidden" && Date.now() - lastCheck > 30e3) checkNew(); };
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushSave(); else maybe();
+  });
+  window.addEventListener("focus", maybe);
+  window.addEventListener("pageshow", (e) => { if (e.persisted) checkNew(); });
+  // Bülten eskiyse 5 dakikada bir, değilse yarım saatte bir bakılır
+  setInterval(() => {
+    if (document.visibilityState === "hidden") return;
+    if (isStale() || !doc || Date.now() - lastCheck > 30 * 60e3) checkNew();
+  }, 5 * 60e3);
+}
+window.addEventListener("pagehide", flushSave);
+window.addEventListener("beforeunload", flushSave);
 
 async function init() {
   $("#copyAll").append(icon("copy"), h("span", { class: "lbl-long" }, "Bülteni kopyala"), h("span", { class: "lbl-short" }, "Kopyala"));
@@ -579,15 +742,28 @@ async function init() {
 
   const sel = $("#archive");
   let idx = [];
-  try {
-    idx = await (await fetch("data/index.json", { cache: "no-store" })).json();
-    sel.replaceChildren(...idx.map((x, i) => h("option", { value: x.date },
-      `${new Date(x.date).toLocaleDateString("tr-TR", { day: "numeric", month: "long", year: "numeric" })}${i === 0 && idx.length > 1 ? " (son)" : ""}`)));
-  } catch {}
+  try { idx = await fetchIndex(); fillArchive(idx); } catch (e) { console.error(e); }
+  latestKnown = idx[0]?.date || null;
   try { history = await (await fetch("data/wci_history.json", { cache: "no-store" })).json(); } catch {}
+  if (!Array.isArray(history)) history = [];
 
-  sel.addEventListener("change", () => { isLatest = sel.selectedIndex === 0; load(sel.value); });
-  $("#copyAll").addEventListener("click", () => copy(T.all(), "Bülten"));
+  sel.addEventListener("change", async () => {
+    const prev = doc?.date, want = sel.value, wantLatest = sel.selectedIndex === 0;
+    flushSave();
+    try {
+      const seq = ++loadSeq;
+      const fresh = await fetchBulletin(want);
+      if (seq !== loadSeq) return;
+      isLatest = wantLatest;
+      fallbackNote = null;
+      show(fresh);
+    } catch (e) {
+      console.error(e);
+      if (prev) sel.value = prev;
+      toast("Bu bülten açılamadı; bağlantınızı kontrol edip yeniden deneyin.");
+    }
+  });
+  $("#copyAll").addEventListener("click", () => doc && copy(T.all(), "Bülten"));
   $("#print").addEventListener("click", () => openPreview());
 
   const menu = $("#menu"), menuBtn = $("#menuBtn");
@@ -603,20 +779,36 @@ async function init() {
   });
   menu.addEventListener("click", (e) => {
     const act = e.target.closest("[data-act]")?.dataset.act;
-    if (act) { closeMenu(); ACTIONS[act](); }
+    if (act && (doc || act === "help" || act === "rerun")) { closeMenu(); ACTIONS[act](); }
   });
   if (!actionsUrl()) menu.querySelector('[data-act="rerun"]').hidden = true;
+  watchForNew();
 
-  // Son taslak okunamazsa sıradaki tarihli bültene düşülür
-  for (const date of [undefined, ...idx.map((x) => x.date)]) {
-    try {
-      const b = await load(date);
-      sel.value = b.date;
-      if (date) toast("Son taslak okunamadı; önceki bülten gösteriliyor.");
-      return;
-    } catch {}
+  // latest.json önce okunur; index.json daha yeni bir tarih gösteriyorsa (latest geride kalmışsa) o açılır.
+  // Yalnızca dosya alınamaz/okunamazsa sıradaki tarihe düşülür; çizim hatası hata ekranı gösterir.
+  let fresh = null;
+  try { fresh = await fetchBulletin(); } catch (e) { console.error(e); }
+  if (fresh && latestKnown && fresh.date < latestKnown) {
+    try { fresh = await fetchBulletin(latestKnown); } catch (e) { console.error(e); }
   }
-  app.replaceChildren(h("div", { class: "empty" }, "Bülten okunamadı. Sayfayı yenileyin; sorun sürerse çalışma kaydına bakın."));
+  if (!fresh) {
+    for (const x of idx) {
+      try { fresh = await fetchBulletin(x.date); break; } catch (e) { console.error(e); }
+    }
+  }
+  if (!fresh) {
+    app.replaceChildren(h("div", { class: "notice stale", role: "alert" }, h("h2", {}, "Bülten okunamadı"),
+      h("p", {}, "Sayfayı yenileyin; sorun sürerse çalışma kaydına bakın.")));
+    return;
+  }
+  if (latestKnown && fresh.date < latestKnown) {
+    fallbackNote = `${dayDate(latestKnown)} tarihli bülten açılamadı; ${dayDate(fresh.date)} tarihli önceki bülten gösteriliyor. Sayfayı birkaç dakika sonra yenileyin.`;
+  }
+  if (!sel.options.length) fillArchive([{ date: fresh.date }]);
+  sel.value = fresh.date;
+  lastStale = null;
+  show(fresh);
+  lastStale = isStale();
 }
 
 init();

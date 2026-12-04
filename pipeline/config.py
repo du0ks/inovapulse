@@ -48,6 +48,8 @@ GEMINI_MODELS = [m.strip() for m in (
     os.getenv("GEMINI_MODELS") or "gemini-flash-latest,gemini-flash-lite-latest"
 ).split(",") if m.strip()]
 # Aynı anda kaç LLM isteği (Gemini ücretsiz katmanında dakika limiti düşük, 1-2 önerilir)
+# LLM denemelerine ayrılan toplam süre (dk). İş 50 dk'da öldürülür; kalan sürede bülten kaydedilir.
+LLM_DEADLINE_MIN = int(os.getenv("LLM_DEADLINE_MIN") or 32)
 LLM_PARALLEL = int(os.getenv("LLM_PARALLEL") or (2 if os.getenv("OPENROUTER_API_KEY") else 6))
 
 # --- RSS kaynakları (anahtar gerektirmez) -----------------------------------
