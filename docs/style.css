@@ -275,3 +275,15 @@ dialog::backdrop { background: rgba(15, 15, 20, .35); }
 .issue-edit { border-radius: 4px; padding: 0 2px; outline: none; }
 .issue-edit:hover, .issue-edit:focus { background: var(--accent-tint); }
 @media (max-width: 640px) { .pod { flex-direction: column; } }
+
+/* Acil oluşturma (tetik.js) */
+.new-bar.trigger.busy { background: #1f3a5f; color: #fff; }
+.new-bar.trigger.done { background: var(--up); color: #fff; }
+.new-bar.trigger.fail { background: var(--down); color: #fff; }
+.new-bar.trigger a.btn { text-decoration: none; }
+.new-bar .spin { width: 16px; height: 16px; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff;
+  border-radius: 50%; animation: spin 0.9s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.dlg label { display: grid; gap: 6px; margin: 12px 0; font-weight: 600; }
+.dlg .field { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.dlg-msg { color: var(--down); min-height: 1.2em; margin: 4px 0; }

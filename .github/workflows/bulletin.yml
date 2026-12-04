@@ -90,13 +90,21 @@ jobs:
         if: env.CLAUDE_CODE_OAUTH_TOKEN != ''
         run: npm install -g @anthropic-ai/claude-code
 
+      # Girdiler komut satırına doğrudan yazılmaz (komut enjeksiyonu): ortam değişkeniyle alınıp
+      # biçimi doğrulanır. Panelin acil düğmesi de bu iş akışını tetikleyebildiği için önemlidir.
       - name: Bülteni oluştur
         id: build
-        run: >
-          python -m pipeline.build
-          ${{ inputs.date && format('--date {0}', inputs.date) || '' }}
-          ${{ (github.event_name == 'schedule' || inputs.fill_missing) && '--fill-missing' || '' }}
-          ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
+        env:
+          IN_DATE: ${{ inputs.date }}
+          FILL: ${{ (github.event_name == 'schedule' || inputs.fill_missing) && '--fill-missing' || '' }}
+          SCHED: ${{ github.event_name == 'schedule' && '--scheduled' || '' }}
+        run: |
+          args=()
+          if [ -n "$IN_DATE" ]; then
+            [[ "$IN_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::Tarih YYYY-AA-GG biçiminde olmalı"; exit 1; }
+            args+=(--date "$IN_DATE")
+          fi
+          python -m pipeline.build "${args[@]}" $FILL $SCHED
 
       - name: Deneme çıktısını sakla
         if: inputs.dry_run
@@ -191,7 +199,15 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
       - name: Bülten denetimi
-        run: python -m pipeline.check ${{ inputs.date && format('--date {0}', inputs.date) || '' }}
+        env:
+          IN_DATE: ${{ inputs.date }}
+        run: |
+          args=()
+          if [ -n "$IN_DATE" ]; then
+            [[ "$IN_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::Tarih YYYY-AA-GG biçiminde olmalı"; exit 1; }
+            args+=(--date "$IN_DATE")
+          fi
+          python -m pipeline.check "${args[@]}"
 
   notify:
     needs: [build, deploy, verify]

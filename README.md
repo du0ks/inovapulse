@@ -49,7 +49,23 @@ Sources, search queries and keywords live in `pipeline/config.py`; editorial rul
 - Upload a Drewry chart image or replace an infographic image. The podcast image and description are entered once and reused every week until changed.
 - **PDF indir** opens an A4 preview (`docs/sheet.js`, `docs/sheet.css`). Page 1 is fixed (WCI, trade figures, infographics). After it, the event and podcast, Turkey news, international news, calendar and legal notice flow onto as many pages as they need: every selected news item is printed at 10 pt in two columns, and a section that doesn't fit continues on the next page. The legal notice sits at the bottom of the last page. Small boxes (event, podcast, calendar) still shrink their text to fit and are named in the preview if they can't. Saving uses the browser's print dialog ("Save as PDF").
 - The WCI chart in the PDF is drawn from `docs/data/wci_history.json`. `python -m scripts.backfill_wci` fills about a year of history from the Wayback Machine.
-- "Taslağı yeniden oluştur" links to the Actions page to rerun the workflow.
+- "Bülteni şimdi oluştur" (menu, and the red banner when this week's issue is missing) starts the workflow
+  directly (`workflow_dispatch`, only missing sections are regenerated) and shows its progress until it is
+  published. Anyone with the office password can use it.
+
+### Emergency button setup
+
+The button needs a GitHub token, which is never stored in the repo in plain text. `docs/tetik.json` holds it
+encrypted (AES-256-GCM, key derived from the office password with PBKDF2-SHA256, 600k rounds); the panel
+decrypts it in the browser and keeps it in memory only.
+
+1. github.com → Settings → Developer settings → Fine-grained tokens → Generate new token.
+   Repository access: only `inovapulse`. Permissions → Repository → **Actions: Read and write**, nothing else.
+   Expiration: at most 1 year.
+2. `node scripts/anahtar-sifrele.mjs`: paste the token, choose an office password (12+ characters, e.g. a
+   four-word sentence). This writes `docs/tetik.json`; commit and push it.
+3. Share the password over a private channel. To revoke access, delete the token on GitHub and repeat
+   with a new token and password.
 
 ## Tech stack
 

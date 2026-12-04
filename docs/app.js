@@ -295,7 +295,9 @@ function noticeBox() {
   if (isStale()) return h("div", { class: "notice stale", role: "alert" },
     h("h2", {}, `Bu haftanın bülteni henüz yayımlanmadı. Gösterilen: ${doc.date_tr}`),
     h("p", {}, `${dayDate(thisFriday())} tarihli bülten hazır değil. Bu sayıyı müşterilere göndermeyin. `,
-      "Yeni bülten hazır olduğunda bu sayfa sizi uyarır; birkaç dakika sonra yeniden bakabilirsiniz."));
+      "Yeni bülten hazır olduğunda bu sayfa sizi uyarır; birkaç dakika sonra yeniden bakabilirsiniz."),
+    h("p", {}, "Sabah 08:00'i geçtiyse bülteni buradan oluşturabilirsiniz: ",
+      h("button", { class: "btn primary small", type: "button", onclick: () => openTrigger() }, "Bülteni şimdi oluştur")));
   if (!left) return h("div", { class: "notice ok" }, icon("check"), "Kontroller tamam. Bülten yayına hazır.");
   return h("div", { class: "notice" },
     h("h2", {}, `Yayından önce kontrol edin (${left})`),
@@ -557,28 +559,15 @@ function dialog(title, body, actions) {
   d.showModal();
 }
 
-function actionsUrl() {
-  const m = location.hostname.match(/^([^.]+)\.github\.io$/);
-  const repo = location.pathname.split("/").filter(Boolean)[0];
-  return m && repo ? `https://github.com/${m[1]}/${repo}/actions/workflows/bulletin.yml` : null;
-}
-
 const ACTIONS = {
   help: () => dialog("Nasıl kullanılır?", h("ol", {},
-    h("li", {}, "Taslak her hafta perşembeyi cumaya bağlayan gece kendiliğinden hazırlanır; eksik kalan bölümler sabaha kadar iki kez daha denenir."),
+    h("li", {}, "Taslak her hafta perşembe akşamından cuma sabahına kadar kendiliğinden hazırlanır; eksik kalan bölümler sabaha kadar tekrar denenir. Cuma 08:00'de hâlâ hazır değilse menüdeki “Bülteni şimdi oluştur” ile başlatabilirsiniz."),
     h("li", {}, "Üstteki sarı kutudaki maddeleri kontrol edip işaretleyin."),
     h("li", {}, "Değiştirmek istediğiniz metne tıklayıp yazın. Haberleri oklarla sıralayabilir, × ile çıkarabilir, “Önerilen diğer haberler”den ekleyebilirsiniz."),
     h("li", {}, "Podcast bölümünden haftanın podcast görselini yükleyin."),
     h("li", {}, "“PDF indir” bülteni A4 sayfalar halinde gösterir (seçtiğiniz bütün haberler yer alır, sayfa sayısı haber sayısına göre değişir); eksik ya da taşan bir şey varsa üstte yazar. “PDF olarak kaydet” ile indirin."),
     h("li", {}, "Canva'da çalışmak isterseniz “Bülteni kopyala” ile metni alıp yapıştırabilirsiniz."))),
-  rerun: () => {
-    const url = actionsUrl();
-    const d = $("#dialog");
-    dialog("Taslağı yeniden oluştur",
-      h("p", {}, "Haberler baştan toplanır ve taslak yeniden yazılır; yaklaşık 10 dakika sürer. Açılacak GitHub sayfasında sağdaki “Run workflow” düğmesine, ardından yeşil “Run workflow” düğmesine basın. Bittiğinde bu sayfayı yenileyin."),
-      [h("button", { class: "btn", type: "button", onclick: () => d.close() }, "Vazgeç"),
-       url && h("a", { class: "btn primary", href: url, target: "_blank", rel: "noopener", onclick: () => d.close() }, "GitHub'da aç", icon("ext"))]);
-  },
+  rerun: () => openTrigger(),
   reset: () => {
     const d = $("#dialog");
     dialog("Değişiklikleriniz geri alınsın mı?",
@@ -781,7 +770,7 @@ async function init() {
     const act = e.target.closest("[data-act]")?.dataset.act;
     if (act && (doc || act === "help" || act === "rerun")) { closeMenu(); ACTIONS[act](); }
   });
-  if (!actionsUrl()) menu.querySelector('[data-act="rerun"]').hidden = true;
+  resumeTrigger();
   watchForNew();
 
   // latest.json önce okunur; index.json daha yeni bir tarih gösteriyorsa (latest geride kalmışsa) o açılır.
