@@ -8,10 +8,11 @@ on:
     # Drewry WCI perşembe öğlen, Ticaret Bakanlığı ve Bigpara verileri daha önce yayımlanır.
     # Perşembe çalıştırması ertesi günün (cuma) bültenini üretir; bülten tamamsa sonraki denemeler
     # ~1 dakikada hiçbir şey yapmadan biter. Hepsi aynı Gemini kota gününe düşer (TSİ ~10:00'da
-    # sıfırlanır). Saatler UTC (TSİ = UTC+3); dakikalar yoğun tam saatlerden kaçınmak için küsuratlı.
+    # sıfırlanır). Saatler UTC (TSİ = UTC+3); dakikalar yoğun tam saatlerden kaçınmak için küsuratlı
+    # (ilk deneme hariç: perşembe tam 17:00'de sıraya girmesi istendi).
     # Son denetim cuma 08:00 TSİ'den sonra bülten yayında değilse çalıştırmayı başarısız sayar;
     # GitHub da depo sahibine e-posta atar.
-    - cron: "17 14 * * 4"   # perşembe 17:17 TSİ
+    - cron: "0 14 * * 4"    # perşembe 17:00 TSİ (ilk deneme)
     - cron: "47 16 * * 4"   # perşembe 19:47
     - cron: "13 19 * * 4"   # perşembe 22:13
     - cron: "17 21 * * 4"   # cuma 00:17
