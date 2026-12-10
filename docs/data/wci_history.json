@@ -301,5 +301,32 @@
     "change_pct": -3
    }
   ]
+ },
+ {
+  "date": "2026-12-10",
+  "composite": 4244.0,
+  "change_pct": 6.0,
+  "routes": [
+   {
+    "route": "Şanghay–Rotterdam",
+    "usd_40ft": 4244,
+    "change_pct": 6
+   },
+   {
+    "route": "Şanghay–Cenova",
+    "usd_40ft": 5793,
+    "change_pct": 4
+   },
+   {
+    "route": "Şanghay–Los Angeles",
+    "usd_40ft": 6523,
+    "change_pct": -3
+   },
+   {
+    "route": "Şanghay–New York",
+    "usd_40ft": 7386,
+    "change_pct": 0
+   }
+  ]
  }
 ]
