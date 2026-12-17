@@ -94,7 +94,9 @@ function triggerBar(text, kind = "busy", extra = []) {
     document.body.prepend(bar);
   }
   bar.className = `new-bar trigger ${kind}`;
-  bar.replaceChildren(kind === "busy" ? h("span", { class: "spin", "aria-hidden": "true" }) : null, h("span", {}, text), extra);
+  // replaceChildren null'ı "null" yazısına, diziyi "[object …]" yazısına çevirir: önce düzleştirilip ayıklanır
+  bar.replaceChildren(...[kind === "busy" ? h("span", { class: "spin", "aria-hidden": "true" }) : null, h("span", {}, text), extra]
+    .flat(Infinity).filter(Boolean));
 }
 
 function closeTriggerBar() {
