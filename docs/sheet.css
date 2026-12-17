@@ -20,7 +20,7 @@
 
 /* üst bilgi */
 .sh-head { flex: none; height: 25mm; display: flex; align-items: center; gap: 6mm; border-bottom: .8mm solid var(--navy); }
-.sh-logo { width: 32mm; flex: none; }
+.sh-logo { width: 40mm; flex: none; }  /* ESG Gate yatay logo (~4.7:1); sağdaki tarih sütunuyla aynı genişlik, başlık ortada kalır */
 .sh-title { flex: 1; text-align: center; font-size: 17pt; font-weight: 700; color: var(--navy); letter-spacing: .01em; }
 .sh-meta { flex: none; width: 40mm; text-align: right; white-space: nowrap; }
 .sh-date { font-weight: 700; font-size: 11pt; margin-bottom: 1.4mm; }

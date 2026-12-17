@@ -102,12 +102,24 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", help="Bülten tarihi (YYYY-AA-GG); boşsa bu haftanın cuması")
     ap.add_argument("--needs-deploy", action="store_true")
+    ap.add_argument("--complete", action="store_true", help="eksiksiz ve yayındaysa 0, değilse 3 ile çık")
     a = ap.parse_args()
 
     if a.needs_deploy:
         loc, live = local_index(), live_index()
         print("true" if not live or not loc or live[0] != loc[0] else "false")
         return 0
+
+    if a.complete:  # zamanlayıcı (bekci.yml) için: bülten eksiksiz ve yayında mı
+        friday = date.fromisoformat(a.date) if a.date else scheduled_date(datetime.now(TR_TZ))
+        path = config.DATA_DIR / "bulletins" / f"{friday.isoformat()}.json"
+        b = json.loads(path.read_text()) if path.exists() else None
+        errors, _ = problems(b)
+        loc, live = local_index(), live_index()
+        if not (loc and live and loc[0]["date"] == friday.isoformat() and live[0] == loc[0]):
+            errors.insert(0, "Canlı site bu bülteni göstermiyor.")
+        print("tamam" if not errors else "eksik: " + " ".join(errors))
+        return 0 if not errors else 3
 
     now = datetime.now(TR_TZ)
     friday = date.fromisoformat(a.date) if a.date else scheduled_date(now)

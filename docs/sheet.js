@@ -145,7 +145,7 @@ function sheetPage(...body) {
   return h("section", { class: "sh-page" },
     h("div", { class: "sh-frame" },
       h("header", { class: "sh-head" },
-        h("img", { class: "sh-logo", src: "assets/globby-logo.png", alt: "Globby" }),
+        h("img", { class: "sh-logo", src: "assets/esggate-logo.png", alt: "ESG Gate" }),
         h("div", { class: "sh-title" }, "Haftalık Dış Ticaret Bülteni"),
         h("div", { class: "sh-meta" },
           h("div", { class: "sh-date" }, doc.date_tr),

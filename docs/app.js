@@ -561,7 +561,7 @@ function dialog(title, body, actions) {
 
 const ACTIONS = {
   help: () => dialog("Nasıl kullanılır?", h("ol", {},
-    h("li", {}, "Taslak her hafta perşembe akşamından cuma sabahına kadar kendiliğinden hazırlanır; eksik kalan bölümler sabaha kadar tekrar denenir. Cuma 08:00'de hâlâ hazır değilse menüdeki “Bülteni şimdi oluştur” ile başlatabilirsiniz."),
+    h("li", {}, "Taslak her perşembe 17:00'de (TSİ) kendiliğinden hazırlanmaya başlar; eksik kalan bölümler cuma sabahına kadar aralıklarla yeniden denenir. Perşembe 18:00'den sonra sayfanın üstündeki tarih hâlâ geçen haftayı gösteriyorsa menüdeki “Bülteni şimdi oluştur” ile başlatabilirsiniz."),
     h("li", {}, "Üstteki sarı kutudaki maddeleri kontrol edip işaretleyin."),
     h("li", {}, "Değiştirmek istediğiniz metne tıklayıp yazın. Haberleri oklarla sıralayabilir, × ile çıkarabilir, “Önerilen diğer haberler”den ekleyebilirsiniz."),
     h("li", {}, "Podcast bölümünden haftanın podcast görselini yükleyin."),

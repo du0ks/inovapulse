@@ -1,0 +1,54 @@
+name: Bülten zamanlayıcı
+
+# GitHub cron'ları saatler gecikebildiği için bu iş birkaç saat ÖNCEDEN başlar, perşembe 17:00 TSİ'ye
+# kadar bekler ve "Haftalık bülten" iş akışını tetikler (tetikleme gecikmeden başlar). Bülten eksik
+# kalırsa giderek uzayan aralıklarla, en fazla 8 kez yeniden dener; cuma 09:30 TSİ'de durur.
+# 6 saatlik iş sınırı dolmadan kendini yeniden tetikleyerek zinciri sürdürür (scripts/bekci.py).
+# Birden çok cron aynı anda gelirse "concurrency" yalnızca birini çalıştırır.
+# Saatler UTC (TSİ = UTC+3).
+on:
+  schedule:
+    - cron: "13 9 * * 3"    # çarşamba 12:13 TSİ
+    - cron: "43 15 * * 3"   # çarşamba 18:43
+    - cron: "17 22 * * 3"   # perşembe 01:17
+    - cron: "47 3 * * 4"    # perşembe 06:47
+    - cron: "13 7 * * 4"    # perşembe 10:13
+    - cron: "37 9 * * 4"    # perşembe 12:37
+    - cron: "7 12 * * 4"    # perşembe 15:07
+    - cron: "23 16 * * 4"   # perşembe 19:23 (zincir koptuysa yeniden kurar)
+    - cron: "53 20 * * 4"   # perşembe 23:53
+  workflow_dispatch:
+    inputs:
+      deneme:
+        description: "Bu hafta yapılmış tetikleme sayısı (zincir kendisi doldurur)"
+        required: false
+        default: "0"
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: bekci
+  cancel-in-progress: false
+
+jobs:
+  bekle-ve-tetikle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Bekle, tetikle, denetle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DENEME: ${{ inputs.deneme }}
+        run: |
+          [[ "${DENEME:-0}" =~ ^[0-9]+$ ]] || { echo "::error::deneme sayı olmalı"; exit 1; }
+          python -m scripts.bekci
